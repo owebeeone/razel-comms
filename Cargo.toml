@@ -1,0 +1,10 @@
+[package]
+name = "razel-comms"
+version = "0.1.0"
+edition = "2021"
+description = "razelv4 Request/Event protocol client + transport seam over the wire IR — the ONLY thing a client may speak (role: logic). SKELETON."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+razel-core = { path = "../razel-core", version = "0.1.0" }
+razel-wire-api = { path = "../razel-wire-api", version = "0.1.0" }
