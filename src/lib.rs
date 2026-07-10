@@ -1,25 +1,24 @@
-//! `razel-comms` — the Request/Event protocol surface + transport seam: the ONLY thing a client may
-//! speak (ADR-0006: the CLI is a pure protocol client; gate G7). Role `logic` in the dependency-deny
-//! wall — NO engine/impl deps by construction; it sees only the codec-neutral wire IR.
+//! `razel-comms` — the typed Request/Event protocol planes + the transport seam + the per-invocation event
+//! log shell (ADR-0006; gate G7). Role `logic` in the wall: NO engine/impl deps — it sees only the wire IR
+//! (`razel-wire-api`) and the `System` socket seam (`razel-os-api`, types + trait only). The client cannot
+//! tell which transport it holds (in-memory `--batch` embedded server, or UDS socket), so there is never a
+//! second build implementation (the razelV3 trap this lockdown closes).
 //!
-//! SKELETON: `Request`/`Event` are thin wrappers over `WireValue` — the taut protocol *schema*
-//! (Hello/Event/Progress) is authored later (DR55 C14). What is frozen NOW is the seam shape: one
-//! `Transport` trait implemented both by the in-memory embedded transport (the ratified `--batch`
-//! daemon-rooted multi-call shape) and, later, by socket transports — the client cannot tell which
-//! it holds, so there is never a second build implementation.
+//! The T10 hand-rolled `WireValue::Map` request is GONE: `Request`/`Event` are closed enums over the
+//! taut-generated messages, with fail-closed `to_wire`/`from_wire`; dispatch is boxed by exhaustive matches
+//! + the IR-inventory gate. Event delivery rides the taut-shape `log` shape ([`log`]): one log per
+//! invocation, `seq` from `LogRecord.seq`, terminal-then-`Seal`, disconnect = `EndStream`→`ProducerStop`.
 
-use razel_core::Digest;
-use razel_wire_api::{canonical_digest, Codec, WireValue};
+pub mod frame;
+pub mod log;
+pub mod transport;
+pub mod wire;
 
-/// A protocol request (client → server). Schema later; the codec-neutral IR now.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Request(pub WireValue);
+pub use log::{InvocationLog, LogReadRequest, LogReadResponse, LogReadState, LogRecord, LogRegistry};
+pub use transport::{serve_connection, InMemoryTransport, UdsTransport};
+pub use wire::{Event, Request};
 
-/// A protocol event (server → client).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Event(pub WireValue);
-
-/// Fail-closed transport errors — typed, never a silent default (no absorbing "empty reply").
+/// Fail-closed transport/protocol errors — typed, never a silent default (no absorbing "empty reply").
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum CommsError {
@@ -27,68 +26,68 @@ pub enum CommsError {
     Transport { detail: String },
     /// The far side is gone; no further calls can succeed on this transport.
     Closed,
+    /// A protocol-level fault: an unauthored frame tag, a malformed message, a version mismatch — loud.
+    Protocol { detail: String },
 }
 
-impl Request {
-    /// Canonical identity of a request — digest of its canonical wire bytes (REQ-CORE-001/014):
-    /// any two conformant canonical codecs agree on it.
-    pub fn digest<C: Codec>(&self, codec: &C) -> Digest {
-        canonical_digest(codec, &self.0)
-    }
+/// Batch bounds for a log read (the taut-shape `Limits` surface; the log_id/invocation selects the log).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReadLimits {
+    pub max_records: Option<u32>,
+    pub max_bytes: Option<u64>,
 }
 
-/// The transport seam. A client sends a `Request` and receives the ordered `Event`s it produced.
-/// SKELETON: synchronous request/events; streaming/cancellation arrive with the protocol schema.
+/// The delivery state of a read (mirrors the log shell's `LogReadState`, decoded to comms terms).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EventState {
+    Data,
+    WouldBlock,
+    Eof,
+    Closed,
+    Failed,
+    Expired,
+}
+
+/// One cursor read of an invocation's event stream: the decoded events + the resume cursor + the state.
+#[derive(Clone, Debug)]
+pub struct EventBatch {
+    pub events: Vec<Event>,
+    pub next_cursor: u64,
+    pub state: EventState,
+    pub error: Option<String>,
+}
+
+/// The transport seam. A client sends a `Request` and receives the events it produced; a streaming verb
+/// (build/run/query) drains the invocation's event log via [`Transport::read_events`] (the cursor loop),
+/// an ack verb yields its single reply event. The client cannot tell in-memory from UDS.
 pub trait Transport: Send + Sync {
+    /// Send a request, get the resulting events. T10's `run_call` shape (parse → send → render) is unchanged.
     fn send(&self, req: Request) -> Result<Vec<Event>, CommsError>;
+    /// The `events.subscribe` cursor-read loop primitive for an invocation's event stream.
+    fn read_events(
+        &self,
+        invocation_id: &str,
+        stream_id: &str,
+        cursor: Option<u64>,
+        limits: ReadLimits,
+        timeout_ms: Option<u64>,
+    ) -> Result<EventBatch, CommsError>;
 }
 
-/// The in-memory transport: a composition root (razel-daemon) hands the client a server-side handler
-/// behind the seam. This crate knows only the closure SHAPE — the handler's engine wiring is the
-/// root's business, so no engine type ever appears here (the wall holds at this library seam).
-pub struct InMemoryTransport {
-    handler: Box<dyn Fn(Request) -> Result<Vec<Event>, CommsError> + Send + Sync>,
+/// The immediate outcome of a server dispatch: a unary ack event, or a submitted streaming invocation
+/// whose event log is now populated + sealed (drain it by invocation id).
+#[derive(Clone, Debug)]
+pub enum Reply {
+    Ack(Event),
+    Stream { invocation_id: String },
 }
 
-impl InMemoryTransport {
-    pub fn new(
-        handler: impl Fn(Request) -> Result<Vec<Event>, CommsError> + Send + Sync + 'static,
-    ) -> Self {
-        Self { handler: Box::new(handler) }
-    }
-}
-
-impl Transport for InMemoryTransport {
-    fn send(&self, req: Request) -> Result<Vec<Event>, CommsError> {
-        (self.handler)(req)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn in_memory_transport_round_trips_through_the_seam() {
-        let t = InMemoryTransport::new(|req: Request| Ok(vec![Event(req.0)]));
-        let evs = t.send(Request(WireValue::Text("ping".into()))).expect("handler answers");
-        assert_eq!(evs, vec![Event(WireValue::Text("ping".into()))]);
-    }
-
-    #[test]
-    fn transport_error_is_typed_and_loud() {
-        let t = InMemoryTransport::new(|_| Err(CommsError::Closed));
-        assert_eq!(t.send(Request(WireValue::Null)), Err(CommsError::Closed));
-    }
-
-    #[test]
-    fn transport_is_object_safe_multi_call() {
-        // The multi-call shape: MANY sends over ONE live `&dyn Transport`.
-        let t = InMemoryTransport::new(|req: Request| Ok(vec![Event(req.0)]));
-        let dyn_t: &dyn Transport = &t;
-        for i in 0..3i128 {
-            let evs = dyn_t.send(Request(WireValue::Int(i))).expect("each call answers");
-            assert_eq!(evs, vec![Event(WireValue::Int(i))]);
-        }
-    }
+/// The server-side request dispatch — implemented by razel-daemon over its `BuildSession` + `LogRegistry`,
+/// and driven by BOTH transports (so the in-memory `--batch` path and the UDS path share one dispatch,
+/// never a second build). `dispatch` is an exhaustive match over the typed `Request`: a new IR verb that
+/// isn't wired breaks compilation (the anti-drift chain).
+pub trait Server: Send + Sync {
+    fn dispatch(&self, req: Request) -> Result<Reply, CommsError>;
+    /// Read an invocation's event log (the cursor loop over the taut-shape shell).
+    fn read_log(&self, invocation_id: &str, req: LogReadRequest) -> Result<LogReadResponse, CommsError>;
 }

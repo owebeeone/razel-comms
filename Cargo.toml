@@ -2,9 +2,28 @@
 name = "razel-comms"
 version = "0.1.0"
 edition = "2021"
-description = "razelv4 Request/Event protocol client + transport seam over the wire IR — the ONLY thing a client may speak (role: logic). SKELETON."
+description = "razelv4 typed Request/Event protocol planes + transport seam (UDS + in-memory) + the per-invocation log shell over the wire IR (role: logic). The ONLY thing a client may speak."
 license = "MIT OR Apache-2.0"
 
 [dependencies]
 razel-core = { path = "../razel-core", version = "0.1.0" }
-razel-wire-api = { path = "../razel-wire-api", version = "0.1.0" }
+razel-wire-api = { path = "../razel-wire-api", version = "0.1.0" }  # the generated protocol messages + codec (decision A/E)
+razel-os-api = { path = "../razel-os-api", version = "0.1.0" }      # the System seam: sockets go through it (raw-OS wall) — types + trait only, wall-legal for a logic member
+
+# The taut-shape `log` delivery-shape mailbox engine (decision D): one log per invocation, gap-free
+# seq, resumable cursors, sans-io. DEVIATION (recorded — RazelV4CommsProtocolLockdown §3): consumed as
+# a LOCAL PATH dep, not gwz's pinned git rev, because razel does not yet pin a published taut-shape and
+# the wall's external-dep arrow is deferred.
+# TODO(taut-shape pin): switch to a pinned git rev once published, e.g.
+#   taut-shape = { git = "https://github.com/owebeeone/taut-shape-rs", rev = "7e50457391489d5a2628a60c0462f07f53baf021", package = "taut-shape" }
+taut-shape = { path = "/Users/owebeeone/limbo/taut-dev/taut-shape-rs/crates/taut-shape" }
+
+[features]
+# RED-FIRST comms mutants (RazelV4CommsProtocolLockdown §4). Each breaks ONE fail-closed law so its
+# gate MUST go red (tools/gate.sh inverts the exit). Never enable in a real build.
+#   unknown_request_is_loud           (tests/comms.rs): an unauthored frame tag → typed error, never ignored.
+mutant_unknown_request_ignored = []
+#   one_terminal_event_per_invocation (tests/comms.rs): a push AFTER Seal is a log diagnostic, never an event.
+mutant_event_after_terminal = []
+#   disconnect_cancels_and_reaps      (tests/comms.rs): client drop mid-stream → EndStream → ProducerStop.
+mutant_disconnect_leaks_producer = []
