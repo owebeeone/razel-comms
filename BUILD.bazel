@@ -1,0 +1,29 @@
+# razel-comms/BUILD.bazel — the protocol-planes crate of razel-cli's closure. Declared HONESTLY, which makes
+# it UNBUILDABLE in v1 by design: its source (`src/log.rs`) genuinely `use taut_shape::{...}` — an EXTERNAL
+# path crate whose sources live OUTSIDE this workspace (/Users/owebeeone/limbo/taut-dev/taut-shape-rs).
+#
+# THE KNOWN FORK (ADR-0011 external-repo territory — STOP-AND-REPORT, not improvised here): razel v1 has no
+# external source root, so the dep below uses the repo-label form, which analysis REJECTS with a typed
+# `Unsupported` (resolve_dep fails closed on `@repo//...`). Building `//razel-comms:razel_comms` (and thus
+# `//razel-cli:razel`) therefore stops LOUDLY at this declared seam — never a silent wrong link. Resolution
+# options (external source roots / vendoring / a comms feature-split) are the recorded fork decision.
+# taut-shape itself is std-only by default (its one dep, futures-core, is optional+off), so any of the three
+# unblocks with no third-party closure behind it.
+load("//rules/rust:rust.bzl", "rust_library")
+
+rust_library(
+    name = "razel_comms",
+    srcs = [
+        "src/lib.rs",  # crate root (listed first)
+        "src/frame.rs",
+        "src/log.rs",
+        "src/transport.rs",
+        "src/wire.rs",
+    ],
+    deps = [
+        "//razel-core:razel_core",
+        "//razel-os-api:razel_os_api",
+        "//razel-wire-api:razel_wire_api",
+        "@taut-shape//crates/taut-shape:taut_shape",  # THE FORK: fails closed (typed Unsupported) until ADR-0011 lands
+    ],
+)
