@@ -24,6 +24,7 @@ rust_library(
         "//razel-core:razel_core",
         "//razel-os-api:razel_os_api",
         "//razel-wire-api:razel_wire_api",
-        "@taut-shape//crates/taut-shape:taut_shape",  # THE FORK: fails closed (typed Unsupported) until ADR-0011 lands
+        "@taut-shape//:taut_shape",  # T17 external source root (ADR-0011): repo anchored at the crate dir → root package
     ],
+    visibility = ["//visibility:public"],  # C7: consumed cross-package (razel-cli)
 )
